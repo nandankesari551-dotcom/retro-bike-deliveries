@@ -1,7 +1,7 @@
+import * as THREE from "three";
 import "./style.css";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#game")!;
-const ctx = canvas.getContext("2d")!;
 const timeEl = document.querySelector<HTMLElement>("#time")!;
 const coinsEl = document.querySelector<HTMLElement>("#coins")!;
 const repEl = document.querySelector<HTMLElement>("#rep")!;
@@ -15,24 +15,16 @@ type Mission = { pickup: Point; dropoff: Point; cargo: Cargo; active: "pickup" |
 
 const world = { width: 1800, height: 1200 };
 const keys = new Set<string>();
-const bike = { x: 900, y: 600, angle: 0, speed: 0, radius: 16 };
+const bike = { x: 900, y: 600, angle: 0, speed: 0 };
 const mission: Mission = {
   pickup: { x: 420, y: 310 },
   dropoff: { x: 1430, y: 920 },
   cargo: "Bakery",
   active: "pickup",
 };
-const pickups: Point[] = [
-  { x: 420, y: 310 }, { x: 1380, y: 300 }, { x: 310, y: 930 }, { x: 1510, y: 620 },
-];
-const dropoffs: Point[] = [
-  { x: 1430, y: 920 }, { x: 760, y: 220 }, { x: 1050, y: 1030 }, { x: 210, y: 560 },
-];
-const traffic = [
-  { x: 250, y: 600, angle: 0, speed: 1.1 }, { x: 1200, y: 350, angle: Math.PI, speed: 0.8 },
-  { x: 900, y: 850, angle: Math.PI / 2, speed: 0.9 },
-];
-const pedestrians: Point[] = [{ x: 510,y: 590 }, { x: 1120,y: 560 }, { x: 720,y: 280 }];
+const pickups: Point[] = [{ x:420,y:310 },{ x:1380,y:300 },{ x:310,y:930 },{ x:1510,y:620 }];
+const dropoffs: Point[] = [{ x:1430,y:920 },{ x:760,y:220 },{ x:1050,y:1030 },{ x:210,y:560 }];
+const cargos: Cargo[] = ["Package", "Bakery", "Hot meal"];
 
 let running = false;
 let paused = false;
@@ -43,189 +35,242 @@ let cargoFragility = 100;
 let rain = false;
 let last = performance.now();
 
-addEventListener("keydown", (event) => {
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.setClearColor(0x79c5dc);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0x79c5dc, 850, 1700);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 1, 2600);
+
+scene.add(new THREE.HemisphereLight(0xfff1bc, 0x497c78, 2.2));
+const sun = new THREE.DirectionalLight(0xfff1c4, 3.2);
+sun.position.set(-500, 900, 300);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -900;
+sun.shadow.camera.right = 900;
+sun.shadow.camera.top = 900;
+sun.shadow.camera.bottom = -900;
+scene.add(sun);
+
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(world.width, world.height),
+  new THREE.MeshStandardMaterial({ color: 0x65a867, roughness: 0.9 }),
+);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+function box(w:number,h:number,d:number,color:number,x:number,y:number,z:number) {
+  const mesh = new THREE.Mesh(
+    new THREE.BoxGeometry(w,h,d),
+    new THREE.MeshStandardMaterial({ color, roughness:0.78 }),
+  );
+  mesh.position.set(x,y,z);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+  return mesh;
+}
+
+function plane(w:number,d:number,color:number,x:number,z:number,y=0.8) {
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(w,d),
+    new THREE.MeshStandardMaterial({ color, roughness:0.95 }),
+  );
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.set(x,y,z);
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+  return mesh;
+}
+
+// Colorful Porto Bella streets, waterfront and plazas.
+plane(world.width, 180, 0xd9bd91, 900, 265);
+plane(world.width, 190, 0xd9bd91, 900, 845);
+plane(240, world.height, 0xd9bd91, 640, 600);
+plane(210, world.height, 0xd9bd91, 1275, 600);
+plane(world.width, 90, 0x4a9db0, 900, 1140);
+plane(world.width, 34, 0xf1dd78, 900, 1090);
+
+const buildingColors = [0xe76f51,0xf4a261,0xe9c46a,0x7fc8a9,0x70a1d7,0xb983cf];
+const buildings = [
+  [130,410,260,90,230],[1340,390,330,90,220],[820,105,190,90,360],
+  [90,720,280,90,240],[1370,730,280,90,250],[950,1080,210,90,260],
+];
+for (let i=0;i<buildings.length;i++) {
+  const [x,z,w,h,d] = buildings[i];
+  box(w,h,d,buildingColors[i%buildingColors.length],x,h/2,z);
+  box(w*0.55,30,d+4,0xf8e8c8,x,h+15,z);
+  for (let wx=-w*.28; wx<=w*.28; wx+=w*.28) {
+    box(24,30,4,0x315c70,x+wx,h*.55,z-d/2-3);
+  }
+}
+
+for (let i=0;i<18;i++) {
+  const x=(i*137+80)%world.width;
+  const z=(i%2 ? 180 : 970);
+  box(12,70,12,0x9a5b35,x,35,z);
+  const crown=new THREE.Mesh(new THREE.SphereGeometry(38,12,8),new THREE.MeshStandardMaterial({color:i%3===0?0x55ad62:0x77c778}));
+  crown.position.set(x,78,z); crown.castShadow=true; scene.add(crown);
+}
+
+const bikeModel=new THREE.Group();
+scene.add(bikeModel);
+function bikeBox(w:number,h:number,d:number,color:number,x:number,y:number,z:number) {
+  const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshStandardMaterial({color,roughness:.45}));
+  m.position.set(x,y,z);m.castShadow=true;bikeModel.add(m);return m;
+}
+bikeBox(72,18,30,0xe94f37,0,23,0);
+bikeBox(38,14,28,0xf8d56b,-8,38,0);
+bikeBox(18,12,32,0x263638,28,36,0);
+bikeBox(18,42,8,0x263638,34,55,0);
+for (const x of [-28,28]) {
+  const wheel=new THREE.Mesh(new THREE.CylinderGeometry(16,16,8,18),new THREE.MeshStandardMaterial({color:0x24343a}));
+  wheel.rotation.z=Math.PI/2;wheel.position.set(x,16,0);wheel.castShadow=true;bikeModel.add(wheel);
+  const hub=new THREE.Mesh(new THREE.CylinderGeometry(5,5,9,12),new THREE.MeshStandardMaterial({color:0xdcc9a3}));
+  hub.rotation.z=Math.PI/2;hub.position.set(x,16,0);bikeModel.add(hub);
+}
+
+const traffic = [
+  {x:250,y:600,angle:0,speed:1.1,color:0x55bde7},
+  {x:1200,y:350,angle:Math.PI,speed:.8,color:0xffd166},
+  {x:900,y:850,angle:Math.PI/2,speed:.9,color:0xef476f},
+];
+const cars=traffic.map(car=>{
+  const g=new THREE.Group();
+  const body=new THREE.Mesh(new THREE.BoxGeometry(58,24,34),new THREE.MeshStandardMaterial({color:car.color,roughness:.5}));
+  body.position.y=16;body.castShadow=true;g.add(body);
+  const roof=new THREE.Mesh(new THREE.BoxGeometry(30,18,30),new THREE.MeshStandardMaterial({color:0xcde9ef}));
+  roof.position.set(-4,34,0);roof.castShadow=true;g.add(roof);
+  scene.add(g);return g;
+});
+
+const pedestrianModels:THREE.Group[]=[];
+[{x:510,y:590},{x:1120,y:560},{x:720,y:280}].forEach((p,i)=>{
+  const g=new THREE.Group();
+  const body=new THREE.Mesh(new THREE.CapsuleGeometry(7,18,4,8),new THREE.MeshStandardMaterial({color:[0xdd6a45,0x7a9de8,0x55aa70][i]}));
+  body.position.y=18;body.castShadow=true;g.add(body);
+  const head=new THREE.Mesh(new THREE.SphereGeometry(8,12,8),new THREE.MeshStandardMaterial({color:0xf0c6a2}));
+  head.position.y=42;g.add(head);
+  g.position.set(p.x,0,p.y);scene.add(g);pedestrianModels.push(g);
+});
+
+const marker=new THREE.Group();
+const ring=new THREE.Mesh(new THREE.TorusGeometry(42,5,8,32),new THREE.MeshStandardMaterial({color:0xffbd59,emissive:0x553300}));
+ring.rotation.x=Math.PI/2;ring.position.y=8;marker.add(ring);
+const beacon=new THREE.Mesh(new THREE.ConeGeometry(13,38,16),new THREE.MeshStandardMaterial({color:0xffd166,emissive:0x665500}));
+beacon.position.y=58;marker.add(beacon);scene.add(marker);
+
+const rainPoints=new THREE.Points(
+  new THREE.BufferGeometry(),
+  new THREE.PointsMaterial({color:0xcaf0f8,size:3,transparent:true,opacity:.7}),
+);
+scene.add(rainPoints);
+
+addEventListener("keydown",(event)=>{
   keys.add(event.key.toLowerCase());
-  if (event.key === "Escape") paused = !paused;
-  if (event.key.toLowerCase() === "e" && running) interact();
+  if(event.key==="Escape") paused=!paused;
+  if(event.key.toLowerCase()==="e"&&running) interact();
 });
-addEventListener("keyup", (event) => keys.delete(event.key.toLowerCase()));
-startButton.addEventListener("click", () => {
-  overlay.classList.add("hidden");
-  running = true;
-  last = performance.now();
-  requestAnimationFrame(loop);
+addEventListener("keyup",(event)=>keys.delete(event.key.toLowerCase()));
+startButton.addEventListener("click",()=>{
+  overlay.classList.add("hidden");running=true;last=performance.now();requestAnimationFrame(loop);
+});
+addEventListener("resize",()=>{
+  camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight,false);
 });
 
-function distance(a: Point, b: Point) {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
-
-function interact() {
-  if (mission.active === "pickup" && distance(bike, mission.pickup) < 55) {
-    mission.active = "delivery";
-    cargoFragility = 100;
-    missionEl.textContent = `Deliver ${mission.cargo} · Fragility ${Math.round(cargoFragility)}%`;
-  } else if (mission.active === "delivery" && distance(bike, mission.dropoff) < 55) {
-    const bonus = mission.cargo === "Hot meal" ? 35 : 25;
-    coins += bonus + Math.max(0, Math.round(timeLeft));
-    reputation += mission.cargo === "Bakery" ? 2 : 1;
-    timeLeft = Math.min(90, timeLeft + 18);
-    mission.active = "pickup";
-    mission.pickup = pickups[Math.floor(Math.random() * pickups.length)];
-    mission.dropoff = dropoffs[Math.floor(Math.random() * dropoffs.length)];
-    const cargos: Cargo[] = ["Package", "Bakery", "Hot meal"];
-    mission.cargo = cargos[Math.floor(Math.random() * cargos.length)];
+function distance(a:Point,b:Point){return Math.hypot(a.x-b.x,a.y-b.y);}
+function interact(){
+  if(mission.active==="pickup"&&distance(bike,mission.pickup)<58){
+    mission.active="delivery";cargoFragility=100;
+  }else if(mission.active==="delivery"&&distance(bike,mission.dropoff)<58){
+    coins+= (mission.cargo==="Hot meal"?35:25)+Math.max(0,Math.round(timeLeft));
+    reputation+=mission.cargo==="Bakery"?2:1;timeLeft=Math.min(90,timeLeft+18);
+    mission.active="pickup";
+    mission.pickup=pickups[Math.floor(Math.random()*pickups.length)];
+    mission.dropoff=dropoffs[Math.floor(Math.random()*dropoffs.length)];
+    mission.cargo=cargos[Math.floor(Math.random()*cargos.length)];
   }
   updateHud();
 }
-
-function updateHud() {
-  timeEl.textContent = String(Math.max(0, Math.ceil(timeLeft)));
-  coinsEl.textContent = String(coins);
-  repEl.textContent = String(reputation);
-  if (mission.active === "pickup") missionEl.textContent = `Find pickup · ${mission.cargo}`;
-  else missionEl.textContent = `Deliver ${mission.cargo} · Fragility ${Math.round(cargoFragility)}%`;
+function updateHud(){
+  timeEl.textContent=String(Math.max(0,Math.ceil(timeLeft)));
+  coinsEl.textContent=String(coins);repEl.textContent=String(reputation);
+  missionEl.textContent=mission.active==="pickup"
+    ? `Find pickup · ${mission.cargo}`
+    : `Deliver ${mission.cargo} · Fragility ${Math.round(cargoFragility)}%`;
 }
 
-function update(dt: number) {
-  if (!running || paused) return;
-  timeLeft -= dt;
-  if (timeLeft <= 0) {
-    running = false;
-    missionEl.textContent = "SHIFT COMPLETE · reload to ride again";
-    return;
+function update(dt:number){
+  if(!running||paused)return;
+  timeLeft-=dt;
+  if(timeLeft<=0){running=false;missionEl.textContent="SHIFT COMPLETE · reload to ride again";return;}
+  rain=(performance.now()/1000%24)>17;
+  const accelerate=keys.has("w")||keys.has("arrowup");
+  const brake=keys.has(" ")||keys.has("s")||keys.has("arrowdown");
+  const left=keys.has("a")||keys.has("arrowleft");
+  const right=keys.has("d")||keys.has("arrowright");
+  if(accelerate)bike.speed+=170*dt;
+  if(brake)bike.speed*=Math.pow(.15,dt);
+  bike.speed-=bike.speed*(rain?.22:.12)*dt;
+  bike.speed=Math.max(-90,Math.min(rain?260:320,bike.speed));
+  if(Math.abs(bike.speed)>8){
+    const steer=(left?-1:0)+(right?1:0);
+    bike.angle+=steer*dt*2.1*Math.min(1,Math.abs(bike.speed)/100);
   }
-  rain = (performance.now() / 1000 % 24) > 17;
-  const accelerate = keys.has("w") || keys.has("arrowup");
-  const brake = keys.has(" ") || keys.has("s") || keys.has("arrowdown");
-  const left = keys.has("a") || keys.has("arrowleft");
-  const right = keys.has("d") || keys.has("arrowright");
-  if (accelerate) bike.speed += 170 * dt;
-  if (brake) bike.speed *= Math.pow(0.15, dt);
-  bike.speed -= bike.speed * (rain ? 0.22 : 0.12) * dt;
-  bike.speed = Math.max(-90, Math.min(rain ? 260 : 320, bike.speed));
-  if (Math.abs(bike.speed) > 8) {
-    const steering = (left ? -1 : 0) + (right ? 1 : 0);
-    bike.angle += steering * dt * 2.1 * Math.min(1, Math.abs(bike.speed) / 100);
+  bike.x=Math.max(30,Math.min(world.width-30,bike.x+Math.cos(bike.angle)*bike.speed*dt));
+  bike.y=Math.max(30,Math.min(world.height-30,bike.y-Math.sin(bike.angle)*bike.speed*dt));
+  if(mission.active==="delivery"&&(mission.cargo==="Bakery"||mission.cargo==="Hot meal")){
+    cargoFragility=Math.max(0,cargoFragility-Math.abs(bike.speed)*dt*.018);
   }
-  const dx = Math.cos(bike.angle) * bike.speed * dt;
-  const dy = Math.sin(bike.angle) * bike.speed * dt;
-  bike.x = Math.max(20, Math.min(world.width - 20, bike.x + dx));
-  bike.y = Math.max(20, Math.min(world.height - 20, bike.y + dy));
-  if (mission.active === "delivery" && (mission.cargo === "Bakery" || mission.cargo === "Hot meal")) {
-    cargoFragility -= Math.abs(bike.speed) * dt * 0.018;
-    cargoFragility = Math.max(0, cargoFragility);
-  }
-  for (const car of traffic) {
-    car.x += Math.cos(car.angle) * car.speed * 35 * dt;
-    car.y += Math.sin(car.angle) * car.speed * 35 * dt;
-    if (car.x < -30) car.x = world.width + 30;
-    if (car.x > world.width + 30) car.x = -30;
-    if (car.y < -30) car.y = world.height + 30;
-    if (car.y > world.height + 30) car.y = -30;
-  }
+  traffic.forEach((car,i)=>{
+    car.x+=Math.cos(car.angle)*car.speed*35*dt;
+    car.y+=-Math.sin(car.angle)*car.speed*35*dt;
+    if(car.x<-30)car.x=world.width+30;if(car.x>world.width+30)car.x=-30;
+    if(car.y<-30)car.y=world.height+30;if(car.y>world.height+30)car.y=-30;
+    cars[i].position.set(car.x,0,car.y);
+    cars[i].rotation.y=-car.angle;
+  });
   updateHud();
 }
 
-function rect(x: number, y: number, w: number, h: number, color: string) {
-  ctx.fillStyle = color;
-  ctx.fillRect(x, y, w, h);
+function render(now:number){
+  bikeModel.position.set(bike.x,0,bike.y);
+  bikeModel.rotation.y=-bike.angle;
+  bikeModel.rotation.z=Math.abs(bike.speed)>20?Math.sin(now*.008)*.015*Math.min(1,Math.abs(bike.speed)/200):0;
+  const targetPoint=mission.active==="pickup"?mission.pickup:mission.dropoff;
+  marker.position.set(targetPoint.x,0,targetPoint.y);
+  ((marker.children[0] as THREE.Mesh).material as THREE.MeshStandardMaterial).color.set(mission.active==="pickup"?0xffbd59:0x72d572);
+  marker.position.y=Math.sin(now*.004)*4;
+
+  const forward=new THREE.Vector3(Math.cos(bike.angle),0,-Math.sin(bike.angle));
+  const desired=camera.position.clone();
+  desired.set(bike.x-forward.x*280,190,bike.y-forward.z*280);
+  camera.position.lerp(desired,rain?.12:.2);
+  camera.lookAt(bike.x,24,bike.y);
+  pedestrianModels.forEach((p,i)=>p.rotation.y=Math.sin(now*.001+i)*.25);
+
+  rainPoints.visible=rain;
+  if(rain){
+    const arr=new Float32Array(300*3);
+    for(let i=0;i<300;i++){arr[i*3]=(i*79)%700+camera.position.x-350;arr[i*3+1]=(i*53+now*.12)%250;arr[i*3+2]=(i*131)%700+camera.position.z-350;}
+    rainPoints.geometry.setAttribute("position",new THREE.BufferAttribute(arr,3));
+  }
+  renderer.render(scene,camera);
 }
 
-function drawWorld() {
-  const camera = {
-    x: Math.max(0, Math.min(world.width - canvas.width, bike.x - canvas.width / 2)),
-    y: Math.max(0, Math.min(world.height - canvas.height, bike.y - canvas.height / 2)),
-  };
-  ctx.save();
-  ctx.translate(-camera.x, -camera.y);
-  rect(0, 0, world.width, world.height, "#85aaa1");
-  rect(0, 0, world.width, 90, "#d2c69a");
-  rect(0, 1110, world.width, 90, "#c7b98d");
-
-  ctx.fillStyle = "#d2c1a2";
-  ctx.fillRect(0, 180, world.width, 170);
-  ctx.fillRect(0, 760, world.width, 190);
-  ctx.fillRect(520, 0, 240, world.height);
-  ctx.fillRect(1170, 0, 210, world.height);
-  ctx.fillStyle = "#bdb095";
-  for (let y = 190; y < 340; y += 24) for (let x = 0; x < world.width; x += 52) ctx.fillRect(x, y, 38, 8);
-  for (let y = 770; y < 940; y += 24) for (let x = 0; x < world.width; x += 52) ctx.fillRect(x, y, 38, 8);
-
-  ctx.fillStyle = "#b56e59";
-  ctx.fillRect(70, 410, 280, 230);
-  ctx.fillRect(1340, 390, 330, 180);
-  ctx.fillStyle = "#d99762";
-  ctx.fillRect(90, 430, 240, 190);
-  ctx.fillRect(1370, 410, 270, 140);
-  ctx.fillStyle = "#4d7b78";
-  ctx.fillRect(100, 470, 55, 70);
-  ctx.fillRect(270, 470, 55, 70);
-  ctx.fillRect(1390, 450, 60, 60);
-  ctx.fillRect(1530, 450, 60, 60);
-
-  ctx.fillStyle = "#3e6b67";
-  for (const p of [{x:830,y:220},{x:820,y:980},{x:1460,y:1050},{x:180,y:1050}]) {
-    ctx.beginPath(); ctx.arc(p.x, p.y, 36, 0, Math.PI * 2); ctx.fill();
-  }
-
-  drawMarker(mission.active === "pickup" ? mission.pickup : mission.dropoff, mission.active === "pickup" ? "#efaa43" : "#78b84f");
-  for (const p of pedestrians) {
-    ctx.fillStyle = "#e8c49a"; ctx.beginPath(); ctx.arc(p.x,p.y,8,0,Math.PI*2); ctx.fill();
-    ctx.fillStyle="#dd6a45"; ctx.fillRect(p.x-7,p.y+5,14,16);
-  }
-  for (const car of traffic) {
-    ctx.save(); ctx.translate(car.x, car.y); ctx.rotate(car.angle);
-    ctx.fillStyle="#e8e0c8"; ctx.fillRect(-20,-11,40,22);
-    ctx.fillStyle="#263538"; ctx.fillRect(-13,-13,8,26); ctx.fillRect(9,-13,8,26);
-    ctx.restore();
-  }
-
-  ctx.save(); ctx.translate(bike.x,bike.y); ctx.rotate(bike.angle);
-  ctx.fillStyle="#263538"; ctx.fillRect(-12,-7,24,14);
-  ctx.fillStyle="#e65e3f"; ctx.fillRect(-8,-10,16,20);
-  ctx.fillStyle="#f3dfbd"; ctx.fillRect(7,-6,5,12);
-  ctx.restore();
-
-  if (rain) {
-    ctx.strokeStyle = "rgba(210,235,240,.45)";
-    ctx.lineWidth = 2;
-    for (let i = 0; i < 180; i++) {
-      const x = (i * 83 + performance.now() * 0.05) % world.width;
-      const y = (i * 47 + performance.now() * 0.18) % world.height;
-      ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x-8,y+18); ctx.stroke();
-    }
-  }
-  ctx.restore();
-}
-
-function drawMarker(point: Point, color: string) {
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 5;
-  ctx.beginPath();
-  ctx.arc(point.x, point.y, 35 + Math.sin(performance.now()/180)*4, 0, Math.PI*2);
-  ctx.stroke();
-  ctx.fillStyle = color;
-  ctx.beginPath(); ctx.moveTo(point.x,point.y-55); ctx.lineTo(point.x-12,point.y-75); ctx.lineTo(point.x+12,point.y-75); ctx.closePath(); ctx.fill();
-}
-
-function render() {
-  ctx.clearRect(0,0,canvas.width,canvas.height);
-  drawWorld();
-  if (rain) {
-    ctx.fillStyle="rgba(70,95,110,.18)";
-    ctx.fillRect(0,0,canvas.width,canvas.height);
-  }
-}
-
-function loop(now: number) {
-  const dt = Math.min(0.033, (now - last) / 1000);
-  last = now;
-  update(dt);
-  render();
-  if (running) requestAnimationFrame(loop);
-  else render();
+function loop(now:number){
+  const dt=Math.min(.033,(now-last)/1000);last=now;
+  update(dt);render(now);
+  if(running)requestAnimationFrame(loop);else render(now);
 }
 
 updateHud();
-render();
+render(performance.now());
